@@ -39,6 +39,7 @@ type TitleBarMenuProps = {
   onTogglePreview: () => void;
   onNewProject: () => void;
   onOpenProject: () => void;
+  onCloneRepository: () => void;
   onRevealExplorer: () => void;
   /** Project settings need an open folder. */
   projectSettingsDisabled: boolean;
@@ -73,6 +74,7 @@ export default function TitleBarMenu({
   onTogglePreview,
   onNewProject,
   onOpenProject,
+  onCloneRepository,
   onRevealExplorer,
   projectSettingsDisabled,
   onProjectSettings,
@@ -126,6 +128,7 @@ export default function TitleBarMenu({
   const fileItems: ContextMenuItem[] = [
     { label: "New Project…", icon: FolderPlus, onSelect: onNewProject },
     { label: "Open Project…", icon: FolderOpen, onSelect: onOpenProject },
+    { label: "Clone Repository…", icon: GitBranch, onSelect: onCloneRepository },
     {
       label: "Project Settings…",
       icon: FolderCog,

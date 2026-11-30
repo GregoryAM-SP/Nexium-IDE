@@ -21,6 +21,7 @@ import ActivityRail from "./components/ActivityRail";
 import AppearanceSettings from "./components/AppearanceSettings";
 import AssistantRail from "./components/AssistantRail";
 import AiAssistant from "./components/AiAssistant";
+import CloneRepositoryDialog from "./components/CloneRepositoryDialog";
 import CodeEditor from "./components/CodeEditor";
 import type {
   CodeEditorHandle,
@@ -556,6 +557,7 @@ export default function App() {
   }, [applyWorkspace]);
 
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [cloneRepoOpen, setCloneRepoOpen] = useState(false);
   const newProjectAction = useCallback(async () => {
     // The browser build has no filesystem: it keeps the sample project.
     if (!isTauri()) {
@@ -570,6 +572,16 @@ export default function App() {
 
     setNewProjectOpen(true);
   }, [applyWorkspace]);
+
+  const cloneRepositoryAction = useCallback(() => {
+    // Cloning runs git in Rust; the browser build has no filesystem.
+    if (!isTauri()) {
+      setNotice("Cloning a repository is only available in the desktop app.");
+      return;
+    }
+
+    setCloneRepoOpen(true);
+  }, []);
 
   // Ctrl+` toggles the terminal from anywhere. Capture runs before Monaco or
   // the terminal's own textarea can consume the key.
@@ -2448,6 +2460,7 @@ export default function App() {
             onTogglePreview={() => setPreviewOpen((open) => !open)}
             onNewProject={() => void newProjectAction()}
             onOpenProject={() => void openFolderAction()}
+            onCloneRepository={cloneRepositoryAction}
             onRevealExplorer={() => {
               // Settings owns the left slot, so revealing also leaves it, and
               // the captured panel state must not undo this on the way out.
@@ -3054,6 +3067,29 @@ export default function App() {
                     cause instanceof Error
                       ? `The project was created in ${folder}, but it could not be opened: ${cause.message}`
                       : `The project was created in ${folder}, but it could not be opened.`,
+                  );
+                }
+              })();
+            }}
+          />
+        )}
+
+        {cloneRepoOpen && (
+          <CloneRepositoryDialog
+            onClose={() => setCloneRepoOpen(false)}
+            onCloned={(folder) => {
+              void (async () => {
+                try {
+                  const snapshot = await openWorkspaceAt(folder);
+                  await applyWorkspace(snapshot);
+                  setCloneRepoOpen(false);
+                  setNotice(`Cloned ${snapshot.name}.`);
+                } catch (cause) {
+                  setCloneRepoOpen(false);
+                  setNotice(
+                    cause instanceof Error
+                      ? `Cloned into ${folder}, but it could not be opened: ${cause.message}`
+                      : `Cloned into ${folder}, but it could not be opened.`,
                   );
                 }
               })();

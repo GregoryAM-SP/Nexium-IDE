@@ -187,6 +187,15 @@ async fn git_set_identity(
     blocking(move || git::set_identity(&directory, &name, &email)).await
 }
 
+/// Clones a repository into a folder the user chose and returns that folder.
+/// The target may sit anywhere: like New Project, it is not tied to the open
+/// workspace, so it does not go through `safe_join`.
+#[tauri::command]
+async fn git_clone(url: String, parent: String, name: String) -> Result<String, String> {
+    let parent = PathBuf::from(parent);
+    blocking(move || git::clone(&url, &parent, name.trim())).await
+}
+
 #[tauri::command]
 async fn git_status(state: State<'_, AppState>) -> Result<git::GitStatus, String> {
     with_root(&state, |root| git::status(root)).await
@@ -1178,6 +1187,7 @@ pub fn run() {
             delete_workspace_entry,
             git_identity,
             git_set_identity,
+            git_clone,
             git_status,
             git_file_diff,
             git_stage,

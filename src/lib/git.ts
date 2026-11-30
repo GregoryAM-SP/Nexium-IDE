@@ -550,3 +550,36 @@ export async function checkoutTag(name: string): Promise<GitStatus> {
   demo = { ...demo, branch: `${name} (detached)`, upstream: null, ahead: 0, behind: 0 };
   return demoStatus();
 }
+
+// ── cloning ─────────────────────────────────────────────────────────────────
+
+/** Clones `parent/name` from `url` and returns the new folder. */
+export async function cloneRepository(
+  url: string,
+  parent: string,
+  name: string,
+): Promise<string> {
+  const address = url.trim();
+
+  if (!address) {
+    throw new Error("Paste the repository's address.");
+  }
+
+  if (!parent.trim()) {
+    throw new Error("Choose where to clone it.");
+  }
+
+  if (!isTauri()) {
+    throw new Error("Cloning a repository is only available in the desktop app.");
+  }
+
+  try {
+    return await invoke<string>("git_clone", {
+      url: address,
+      parent: parent.trim(),
+      name: name.trim(),
+    });
+  } catch (cause) {
+    throw toError(cause, "The repository could not be cloned.");
+  }
+}

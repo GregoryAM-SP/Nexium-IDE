@@ -25,7 +25,10 @@ export function toError(cause: unknown, fallback: string): Error {
   return new Error(fallback);
 }
 
-export async function pickFolder(): Promise<string | null> {
+export async function pickFolder(
+  defaultPath?: string,
+  title = "Open a folder",
+): Promise<string | null> {
   if (!isTauri()) {
     return null;
   }
@@ -33,7 +36,8 @@ export async function pickFolder(): Promise<string | null> {
   const selection = await open({
     directory: true,
     multiple: false,
-    title: "Open a folder",
+    defaultPath: defaultPath || undefined,
+    title,
   });
 
   return typeof selection === "string" ? selection : null;

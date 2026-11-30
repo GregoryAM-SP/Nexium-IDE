@@ -791,6 +791,102 @@ pub fn add_origin(root: &Path, url: &str) -> Result<(), String> {
     run(root, &["remote", "add", "origin", url]).map(|_| ())
 }
 
+// ── cloning ─────────────────────────────────────────────────────────────────
+
+/// Why `url` cannot be cloned from, if it cannot. Only transports that take
+/// an address are allowed: `ext::` runs a command, so it is refused.
+fn clone_url_problem(url: &str) -> Option<String> {
+    if url.starts_with('-') {
+        return Some("A repository address cannot start with a dash.".into());
+    }
+
+    let supported = ["https://", "http://", "ssh://", "git://", "git@"];
+
+    if supported.iter().any(|prefix| url.starts_with(prefix)) {
+        return None;
+    }
+
+    Some("Use an HTTPS or SSH address, for example https://github.com/owner/repo.git.".into())
+}
+
+/// Clones `url` into a new folder `parent/name` and returns that folder. Like
+/// New Project, the target is chosen by the user and may sit anywhere, so it
+/// is not tied to the open workspace.
+pub fn clone(url: &str, parent: &Path, name: &str) -> Result<String, String> {
+    let url = url.trim();
+
+    if let Some(problem) = clone_url_problem(url) {
+        return Err(problem);
+    }
+
+    if let Some(problem) = crate::templates::name_problem(name, crate::templates::NameRule::Folder) {
+        return Err(problem);
+    }
+
+    if !parent.is_dir() {
+        return Err(format!("{} is not a folder.", parent.display()));
+    }
+
+    let target = parent.join(name);
+
+    if target.exists() {
+        return Err(format!(
+            "{} already exists. Choose another name or folder.",
+            target.display()
+        ));
+    }
+
+    // A github.com clone uses the saved sign-in, so private repositories work;
+    // every other address gets no credentials from Nexium.
+    let auth = if url.contains("github.com") {
+        crate::github::credentials()
+            .map(|credentials| crate::github::git_env(&credentials.token))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let mut command = Command::new("git");
+
+    command.current_dir(parent).args(["clone", "--", url, name]);
+    command.envs(auth.iter().map(|(key, value)| (key.as_str(), value.as_str())));
+
+    // The release build is a GUI-subsystem process with no console, so Windows
+    // would open (and flash) a fresh console window for the clone.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    // A window cannot answer git's credential prompt, so it must fail instead
+    // of waiting on a terminal or a credential-manager dialog.
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never");
+
+    let output = command.output().map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            "Git is not installed or not on PATH.".to_string()
+        } else {
+            format!("Git could not run: {error}")
+        }
+    })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+        return Err(if stderr.is_empty() {
+            "The repository could not be cloned.".to_string()
+        } else {
+            stderr
+        });
+    }
+
+    Ok(target.to_string_lossy().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
