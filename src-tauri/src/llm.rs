@@ -157,8 +157,27 @@ fn no_reasoning_control() -> &'static Mutex<HashSet<String>> {
     REJECTED.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
+fn reasoning_pair(base_url: &str, model: &str) -> String {
+    format!("{}|{}", base_url.trim(), model)
+}
+
+/// False once this provider and model rejected `reasoning_effort`.
+pub(crate) fn accepts_reasoning_control(base_url: &str, model: &str) -> bool {
+    no_reasoning_control()
+        .lock()
+        .map(|rejected| !rejected.contains(&reasoning_pair(base_url, model)))
+        .unwrap_or(true)
+}
+
+/// Stops sending `reasoning_effort` to this provider and model.
+pub(crate) fn remember_no_reasoning_control(base_url: &str, model: &str) {
+    if let Ok(mut rejected) = no_reasoning_control().lock() {
+        rejected.insert(reasoning_pair(base_url, model));
+    }
+}
+
 /// A 400/422 that complains about the reasoning option rather than the request.
-fn rejects_reasoning_option(status: u16, detail: &str) -> bool {
+pub(crate) fn rejects_reasoning_option(status: u16, detail: &str) -> bool {
     matches!(status, 400 | 422) && {
         let detail = detail.to_ascii_lowercase();
         detail.contains("reasoning")
@@ -551,7 +570,7 @@ pub async fn ai_chat(
 
     let fast = fast.unwrap_or(false);
     let client = client()?;
-    let pair = format!("{}|{}", endpoint.base_url.trim(), model);
+    let pair = reasoning_pair(&endpoint.base_url, &model);
     let mut body = json!({
         "model": model,
         "messages": messages,

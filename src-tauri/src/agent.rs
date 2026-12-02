@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures::future::{select, Either};
 use futures::StreamExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::command;
@@ -17,19 +17,10 @@ use crate::store::{self, ClaimResult};
 use crate::text_calls;
 use crate::workspace;
 
-const MAX_STEPS: usize = 30;
-/// While objectives are open and the run keeps making progress, it may go on
-/// past MAX_STEPS up to this many turns, so a long task is finished in one go.
-const MAX_STEPS_WITH_OBJECTIVES: usize = 120;
 /// Turns without a successful tool call before an open-objective run stops.
 const MAX_TURNS_WITHOUT_PROGRESS: usize = 12;
 /// Times one reply may be continued after it was cut off.
 const MAX_CONTINUATIONS: usize = 4;
-/// Times the model is sent back to work when it stops with objectives open.
-const MAX_OBJECTIVE_NUDGES: usize = 2;
-/// Times in a row the model is sent back when it stops before acting: only
-/// thinking, or "Let me create the file…" with no tool call.
-const MAX_STALL_NUDGES: usize = 3;
 /// Retries of a request that failed before the model sent anything.
 const MAX_RETRIES: usize = 2;
 /// How long a run keeps waiting out a provider's rate limit (or overload)
@@ -39,9 +30,93 @@ const RATE_LIMIT_PATIENCE: Duration = Duration::from_secs(15 * 60);
 const RATE_LIMIT_BACKOFF: [u64; 6] = [5, 10, 20, 30, 45, 60];
 /// Reply tokens asked for per turn.
 const REPLY_TOKENS: u64 = 4096;
-/// The most room a reply is given after one was cut off by the limit: a
-/// whole file written in one tool call needs far more than REPLY_TOKENS.
-const MAX_REPLY_TOKENS: u64 = 16_384;
+
+/// How hard the model thinks and how long a run may work before it must
+/// finish, chosen with the slider in the assistant panel.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Instant,
+    Balanced,
+    #[default]
+    High,
+    Max,
+    Ultra,
+}
+
+/// What one effort level allows a run.
+#[derive(Clone, Copy, Debug)]
+struct Budget {
+    /// Turns a run may take.
+    steps: usize,
+    /// Turns while objectives are open and work keeps moving.
+    steps_with_objectives: usize,
+    /// Times the model is sent back to work when it stops with objectives open.
+    objective_nudges: usize,
+    /// Times in a row the model is sent back when it stops before acting: only
+    /// thinking, or "Let me create the file…" with no tool call.
+    stall_nudges: usize,
+    /// The most room a reply is given after one was cut off by the limit: a
+    /// whole file written in one tool call needs far more than REPLY_TOKENS.
+    max_reply_tokens: u64,
+    /// `reasoning_effort` sent with each request (dropped if the provider
+    /// rejects it).
+    reasoning: &'static str,
+    /// How to work, added to the system prompt; empty for the default.
+    guidance: &'static str,
+}
+
+impl Effort {
+    fn budget(self) -> Budget {
+        match self {
+            Effort::Instant => Budget {
+                steps: 10,
+                steps_with_objectives: 20,
+                objective_nudges: 0,
+                stall_nudges: 1,
+                max_reply_tokens: 8_192,
+                reasoning: "none",
+                guidance: "Effort: instant. Answer fast. Take the most direct route, read only what the task strictly needs, skip optional exploration and extra checks, and keep the reply short.",
+            },
+            Effort::Balanced => Budget {
+                steps: 20,
+                steps_with_objectives: 60,
+                objective_nudges: 1,
+                stall_nudges: 2,
+                max_reply_tokens: 16_384,
+                reasoning: "low",
+                guidance: "Effort: balanced. Be efficient: read what the task needs, make the change, check the main result, and keep the reply concise.",
+            },
+            Effort::High => Budget {
+                steps: 30,
+                steps_with_objectives: 120,
+                objective_nudges: 2,
+                stall_nudges: 3,
+                max_reply_tokens: 16_384,
+                reasoning: "medium",
+                guidance: "",
+            },
+            Effort::Max => Budget {
+                steps: 60,
+                steps_with_objectives: 240,
+                objective_nudges: 4,
+                stall_nudges: 4,
+                max_reply_tokens: 24_576,
+                reasoning: "high",
+                guidance: "Effort: max. Be thorough: read the related code before changing it, think through edge cases, and verify your changes by running the relevant build or tests before you finish.",
+            },
+            Effort::Ultra => Budget {
+                steps: 100,
+                steps_with_objectives: 400,
+                objective_nudges: 6,
+                stall_nudges: 5,
+                max_reply_tokens: 32_768,
+                reasoning: "high",
+                guidance: "Effort: ultra. Take as long as the task needs. Investigate fully before changing anything, plan the work with set_objectives, verify every change by building or testing, then review your own changes for mistakes and fix what you find before you finish.",
+            },
+        }
+    }
+}
 /// Longest objectives list the agent may keep for one task.
 const MAX_OBJECTIVES: usize = 12;
 const MAX_OBJECTIVE_CHARS: usize = 140;
@@ -1497,6 +1572,13 @@ fn spoken_duration(elapsed: Duration) -> String {
 /// counts the attempts; other passing failures are retried `MAX_RETRIES`
 /// times. Stop ends any wait.
 #[allow(clippy::too_many_arguments)]
+/// Adds `reasoning_effort` unless this provider and model are known to reject it.
+fn ask_for_reasoning(body: &mut Value, endpoint: &Endpoint, model: &str, reasoning: &str) {
+    if !reasoning.is_empty() && llm::accepts_reasoning_control(&endpoint.base_url, model) {
+        body["reasoning_effort"] = json!(reasoning);
+    }
+}
+
 async fn request_patiently(
     client: &reqwest::Client,
     endpoint: &Endpoint,
@@ -1534,6 +1616,17 @@ async fn request_patiently(
                     show(waited, steps);
                 }
                 return Ok(turn);
+            }
+            Err(Failure::Http { status, message, .. })
+                if body.get("reasoning_effort").is_some() && llm::rejects_reasoning_option(status, &message) =>
+            {
+                // Not every provider knows `reasoning_effort`; ask again
+                // without it, and stop sending it to this model.
+                let model = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
+                llm::remember_no_reasoning_control(&endpoint.base_url, &model);
+                if let Some(object) = body.as_object_mut() {
+                    object.remove("reasoning_effort");
+                }
             }
             Err(failure) if rate_limited(&failure) && started.elapsed() < RATE_LIMIT_PATIENCE => {
                 limited += 1;
@@ -1861,11 +1954,11 @@ fn objectives_nudge(objectives: &[Objective]) -> String {
 
 /// How many turns this run may take: the usual budget, or more while
 /// objectives are open and work is still moving.
-fn turn_budget(objectives: &[Objective], turns_without_progress: usize) -> usize {
+fn turn_budget(budget: &Budget, objectives: &[Objective], turns_without_progress: usize) -> usize {
     if !open_objectives(objectives).is_empty() && turns_without_progress < MAX_TURNS_WITHOUT_PROGRESS {
-        MAX_STEPS_WITH_OBJECTIVES
+        budget.steps_with_objectives
     } else {
-        MAX_STEPS
+        budget.steps
     }
 }
 
@@ -1953,11 +2046,13 @@ pub async fn run(
     messages: Vec<ChatMessage>,
     auto_approve: bool,
     context_window: Option<u64>,
+    effort: Effort,
     approvals: &Approvals,
     cancel: &AtomicBool,
 ) -> Result<AgentReply, String> {
     endpoint.validate()?;
     let budget = context_budget(context_window.unwrap_or(32_768));
+    let effort = effort.budget();
 
     if model.trim().is_empty() {
         return Err("Choose a model in Settings first.".into());
@@ -1989,6 +2084,13 @@ pub async fn run(
             system.push_str("\n\n");
         }
         system.push_str(&message.content);
+    }
+
+    if !effort.guidance.is_empty() {
+        if !system.is_empty() {
+            system.push_str("\n\n");
+        }
+        system.push_str(effort.guidance);
     }
 
     if !system.is_empty() {
@@ -2043,7 +2145,7 @@ pub async fn run(
         }
     }
 
-    while iteration < turn_budget(&objectives, turns_without_progress) {
+    while iteration < turn_budget(&effort, &objectives, turns_without_progress) {
         if cancel.load(Ordering::SeqCst) {
             return Err(Failure::Cancelled.message());
         }
@@ -2056,6 +2158,7 @@ pub async fn run(
             "messages": conversation,
             "max_tokens": reply_tokens,
         });
+        ask_for_reasoning(&mut body, endpoint, model, effort.reasoning);
 
         if tools_enabled {
             body["tools"] = prepared.clone();
@@ -2141,8 +2244,8 @@ pub async fn run(
 
         // A tool call lost to the length limit: try the same turn again with
         // more room before asking the model to split its work.
-        if lost_tool_call(&turn) && !reply_tokens_capped && reply_tokens < MAX_REPLY_TOKENS {
-            reply_tokens = (reply_tokens * 2).min(MAX_REPLY_TOKENS);
+        if lost_tool_call(&turn) && !reply_tokens_capped && reply_tokens < effort.max_reply_tokens {
+            reply_tokens = (reply_tokens * 2).min(effort.max_reply_tokens);
             let note = make_step(
                 next_step_id,
                 "notice",
@@ -2188,7 +2291,7 @@ pub async fn run(
                 )
                 .filter(|stall| match stall {
                     Stall::CodeInReply => !code_nudged,
-                    _ => stall_nudges < MAX_STALL_NUDGES,
+                    _ => stall_nudges < effort.stall_nudges,
                 })
             } else {
                 None
@@ -2213,7 +2316,7 @@ pub async fn run(
 
             // Stopped with work left: send it back to the objectives.
             if tools_enabled
-                && nudges < MAX_OBJECTIVE_NUDGES
+                && nudges < effort.objective_nudges
                 && !open_objectives(&objectives).is_empty()
             {
                 nudges += 1;
@@ -2534,6 +2637,7 @@ pub async fn run(
         "messages": conversation,
         "max_tokens": 2048,
     });
+    ask_for_reasoning(&mut final_body, endpoint, model, effort.reasoning);
 
     if streaming {
         final_body["stream"] = json!(true);
@@ -2590,7 +2694,7 @@ pub async fn run(
 
     Ok(AgentReply {
         text: if fallback.is_empty() {
-            format!("The assistant used all {MAX_STEPS} steps without a final answer. Try a narrower request.")
+            format!("The assistant used all {} steps without a final answer. Try a narrower request, or a higher effort.", effort.steps)
         } else {
             fallback
         },
@@ -2697,6 +2801,19 @@ mod tests {
     }
 
     #[test]
+    fn higher_effort_works_longer() {
+        let levels = [Effort::Instant, Effort::Balanced, Effort::High, Effort::Max, Effort::Ultra];
+        for pair in levels.windows(2) {
+            let (lower, higher) = (pair[0].budget(), pair[1].budget());
+            assert!(lower.steps < higher.steps);
+            assert!(lower.steps_with_objectives < higher.steps_with_objectives);
+            assert!(lower.max_reply_tokens <= higher.max_reply_tokens);
+        }
+        assert_eq!(Effort::default(), Effort::High);
+        assert_eq!(serde_json::from_str::<Effort>("\"ultra\"").unwrap(), Effort::Ultra);
+    }
+
+    #[test]
     fn keeps_going_while_objectives_are_open() {
         let open = vec![
             Objective { title: "A".into(), status: "done".into() },
@@ -2704,10 +2821,11 @@ mod tests {
         ];
         let done = vec![Objective { title: "A".into(), status: "done".into() }];
 
-        assert_eq!(turn_budget(&[], 0), MAX_STEPS);
-        assert_eq!(turn_budget(&done, 0), MAX_STEPS);
-        assert_eq!(turn_budget(&open, 0), MAX_STEPS_WITH_OBJECTIVES);
-        assert_eq!(turn_budget(&open, MAX_TURNS_WITHOUT_PROGRESS), MAX_STEPS);
+        let budget = Effort::High.budget();
+        assert_eq!(turn_budget(&budget, &[], 0), 30);
+        assert_eq!(turn_budget(&budget, &done, 0), 30);
+        assert_eq!(turn_budget(&budget, &open, 0), 120);
+        assert_eq!(turn_budget(&budget, &open, MAX_TURNS_WITHOUT_PROGRESS), 30);
 
         let nudge = objectives_nudge(&open);
         assert!(nudge.contains("- [in_progress] B"));

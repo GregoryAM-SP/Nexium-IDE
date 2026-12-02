@@ -134,6 +134,8 @@ import { isFontPath, isImagePath } from "./lib/media";
 import { applyTheme, loadThemeId, saveThemeId } from "./lib/themes";
 import { monaco } from "./lib/monacoSetup";
 import { cancelAgent, chat, decideChange, runAgent } from "./lib/llm";
+import { loadEffort, saveEffort } from "./lib/effort";
+import type { Effort } from "./lib/effort";
 import {
   archiveSession,
   createSession,
@@ -475,6 +477,7 @@ export default function App() {
   const [autoApprove, setAutoApprove] = useState(
     () => localStorage.getItem(AUTO_APPROVE_KEY) === "true",
   );
+  const [effort, setEffort] = useState<Effort>(loadEffort);
   const [view, setView] = useState<"editor" | "settings">("editor");
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("appearance");
@@ -1801,7 +1804,14 @@ export default function App() {
 
       try {
         finish(
-          await runAgent(chatTarget, history, autoApprove, window, sessionId),
+          await runAgent(
+            chatTarget,
+            history,
+            autoApprove,
+            window,
+            sessionId,
+            effort,
+          ),
         );
       } catch (cause) {
         const failure = toError(cause, "The request failed.");
@@ -1828,6 +1838,7 @@ export default function App() {
                 autoApprove,
                 contextWindowFor(settings, fallback).tokens,
                 sessionId,
+                effort,
               ),
             );
           } catch (retryCause) {
@@ -1848,6 +1859,7 @@ export default function App() {
       autoApprove,
       chatTarget,
       condenseHistory,
+      effort,
       contextPath,
       openFileContextChars,
       patchSession,
@@ -1974,6 +1986,11 @@ export default function App() {
   // A new session starts empty and is saved with its first message.
   const handleNewChat = useCallback(() => {
     setActiveSessionId(null);
+  }, []);
+
+  const changeEffort = useCallback((next: Effort) => {
+    setEffort(next);
+    saveEffort(next);
   }, []);
 
   const toggleAutoApprove = useCallback(() => {
@@ -2363,6 +2380,8 @@ export default function App() {
     onResumeQueue: handleResumeQueue,
     autoApprove,
     onToggleAutoApprove: toggleAutoApprove,
+    effort,
+    onChangeEffort: changeEffort,
     sessions,
     activeSessionId,
     runningSessionIds,

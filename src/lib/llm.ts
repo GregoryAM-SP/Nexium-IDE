@@ -3,6 +3,7 @@
 // log. The browser-only dev build calls providers directly with fetch; NVIDIA
 // sends no CORS headers, so it goes through the Vite proxy (vite.config.ts).
 import type { ModelTarget } from "./assistantSettings";
+import type { Effort } from "./effort";
 import { invoke, isTauri, toError } from "./tauriBridge";
 
 export type ChatRole = "system" | "user" | "assistant";
@@ -415,6 +416,8 @@ export async function runAgent(
   contextWindow?: number,
   /** The session the run belongs to; its events carry this id. */
   sessionId?: string,
+  /** How hard the model thinks and how long the run may work. */
+  effort?: Effort,
 ): Promise<AgentReply> {
   if (isTauri()) {
     try {
@@ -425,6 +428,7 @@ export async function runAgent(
         autoApprove,
         contextWindow: contextWindow ?? null,
         sessionId: sessionId ?? null,
+        effort: effort ?? null,
       });
     } catch (cause) {
       throw toError(cause, "The assistant request failed.");

@@ -1005,6 +1005,7 @@ async fn ai_agent(
     auto_approve: bool,
     context_window: Option<u64>,
     session_id: Option<String>,
+    effort: Option<agent::Effort>,
 ) -> Result<agent::AgentReply, String> {
     let root = state
         .root
@@ -1065,6 +1066,7 @@ async fn ai_agent(
         messages,
         auto_approve,
         context_window,
+        effort.unwrap_or_default(),
         &approvals,
         &cancel,
     )

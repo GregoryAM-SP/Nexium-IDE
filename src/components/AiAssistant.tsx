@@ -52,6 +52,8 @@ import type { ReactNode } from "react";
 import { mergeBlocks, objectivesOf } from "../lib/assistantMessages";
 import type { AssistantMessage, MessageBlock } from "../lib/assistantMessages";
 import { sameModel } from "../lib/assistantSettings";
+import { EFFORTS, effortLevel } from "../lib/effort";
+import type { Effort } from "../lib/effort";
 import type { ModelOption, ModelRef } from "../lib/assistantSettings";
 import { estimateTokens, formatTokens } from "../lib/contextBudget";
 import type { CondensedHistory } from "../lib/contextBudget";
@@ -101,6 +103,9 @@ type AiAssistantProps = {
   /** When on, the agent's edits are written without asking first. */
   autoApprove: boolean;
   onToggleAutoApprove: () => void;
+  /** How hard the model thinks and how long a run may work. */
+  effort: Effort;
+  onChangeEffort: (effort: Effort) => void;
   /** Estimated share of the model's context the next request uses. */
   context: {
     used: number;
@@ -168,6 +173,8 @@ export default function AiAssistant({
   onContinue,
   autoApprove,
   onToggleAutoApprove,
+  effort,
+  onChangeEffort,
   context,
   condensed,
   condensing,
@@ -191,6 +198,7 @@ export default function AiAssistant({
   const [prompt, setPrompt] = useState("");
   const [atBottom, setAtBottom] = useState(true);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [effortOpen, setEffortOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const switcherRef = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -226,23 +234,28 @@ export default function AiAssistant({
     node.style.height = `${Math.min(node.scrollHeight, 220)}px`;
   }, [prompt]);
 
-  // Close the model list on an outside click or Escape (captured so the
-  // full-screen Escape handler does not also fire).
+  // Close the model list and the effort slider on an outside click or Escape
+  // (captured so the full-screen Escape handler does not also fire).
   useEffect(() => {
-    if (!switcherOpen) {
+    if (!switcherOpen && !effortOpen) {
       return;
     }
 
+    const close = () => {
+      setSwitcherOpen(false);
+      setEffortOpen(false);
+    };
+
     const onPointerDown = (event: PointerEvent) => {
       if (!switcherRef.current?.contains(event.target as Node)) {
-        setSwitcherOpen(false);
+        close();
       }
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
-        setSwitcherOpen(false);
+        close();
       }
     };
 
@@ -253,7 +266,7 @@ export default function AiAssistant({
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [switcherOpen]);
+  }, [switcherOpen, effortOpen]);
 
   /** While this is true the transcript stays pinned to the newest token. */
   const followRef = useRef(true);
@@ -646,9 +659,13 @@ export default function AiAssistant({
                 ref={switcherRef}
                 className="relative flex items-center justify-between gap-2 border-b border-ink/[0.05] px-2 py-2"
               >
+                <div className="flex min-w-0 items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setSwitcherOpen((open) => !open)}
+                  onClick={() => {
+                    setEffortOpen(false);
+                    setSwitcherOpen((open) => !open);
+                  }}
                   aria-haspopup="listbox"
                   aria-expanded={switcherOpen}
                   aria-label={`Model: ${model?.model ?? "none"}. Change model`}
@@ -673,6 +690,27 @@ export default function AiAssistant({
 
                 <button
                   type="button"
+                  onClick={() => {
+                    setSwitcherOpen(false);
+                    setEffortOpen((open) => !open);
+                  }}
+                  aria-haspopup="dialog"
+                  aria-expanded={effortOpen}
+                  aria-label={`Effort: ${effortLevel(effort).label}. Change effort`}
+                  title={`Thinking and work time: ${effortLevel(effort).label}`}
+                  className={`flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-1 text-[10px] transition-colors duration-150 ${
+                    effortOpen
+                      ? "border-ink/20 bg-ink/[0.07] text-ink/80"
+                      : "border-ink/[0.07] bg-ink/[0.02] text-ink/45 hover:border-ink/15 hover:text-ink/70"
+                  }`}
+                >
+                  <Brain className="size-3 shrink-0" strokeWidth={1.75} />
+                  {effortLevel(effort).label}
+                </button>
+                </div>
+
+                <button
+                  type="button"
                   onClick={onToggleAutoApprove}
                   aria-pressed={autoApprove}
                   title={
@@ -693,6 +731,10 @@ export default function AiAssistant({
                   )}
                   {autoApprove ? "Auto-apply edits" : "Review edits"}
                 </button>
+
+                {effortOpen && (
+                  <EffortSlider effort={effort} onChange={onChangeEffort} />
+                )}
 
                 {switcherOpen && (
                   <div
@@ -838,6 +880,72 @@ export default function AiAssistant({
         </div>
       </div>
     </aside>
+  );
+}
+
+/** Five-stop slider: how hard the model thinks and how long it may work. */
+function EffortSlider({
+  effort,
+  onChange,
+}: {
+  effort: Effort;
+  onChange: (effort: Effort) => void;
+}) {
+  const index = Math.max(
+    0,
+    EFFORTS.findIndex((level) => level.id === effort),
+  );
+  const level = EFFORTS[index];
+
+  return (
+    <div
+      role="dialog"
+      aria-label="Effort"
+      className="absolute bottom-full left-2 z-30 mb-2 w-[286px] max-w-[calc(100%-1rem)] rounded-xl border border-ink/[0.09] bg-raised/95 p-3 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.95)] backdrop-blur-xl"
+    >
+      <div className="flex items-baseline justify-between gap-2">
+        <p className="text-[9px] uppercase tracking-[0.18em] text-ink/30">
+          Thinking &amp; work time
+        </p>
+        <span className="text-[11px] font-medium text-ink/80">
+          {level.label}
+        </span>
+      </div>
+      <input
+        type="range"
+        min={0}
+        max={EFFORTS.length - 1}
+        step={1}
+        value={index}
+        onChange={(event) =>
+          onChange(EFFORTS[Number(event.target.value)].id)
+        }
+        aria-label="Effort"
+        aria-valuetext={level.label}
+        className="mt-2.5 block w-full cursor-pointer accent-[currentColor] text-ink/70"
+      />
+      <div className="mt-1 flex justify-between">
+        {EFFORTS.map((option, at) => (
+          <button
+            key={option.id}
+            type="button"
+            onClick={() => onChange(option.id)}
+            className={`text-[9.5px] transition-colors duration-100 ${
+              at === index ? "text-ink/85" : "text-ink/30 hover:text-ink/60"
+            }`}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-2.5 text-[10.5px] leading-relaxed text-ink/45">
+        {level.hint}
+      </p>
+      <p className="mt-1 text-[9.5px] leading-relaxed text-ink/25">
+        Applies to the next message. Models without adjustable thinking still
+        get the longer or shorter work budget.
+      </p>
+    </div>
   );
 }
 
