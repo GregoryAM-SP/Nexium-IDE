@@ -938,7 +938,8 @@ function EffortSlider({
           </button>
         ))}
       </div>
-      <p className="mt-2.5 text-[10.5px] leading-relaxed text-ink/45">
+      {/* Room for the longest hint, so the slider does not move under the pointer. */}
+      <p className="mt-2.5 min-h-[5.1em] text-[10.5px] leading-relaxed text-ink/45">
         {level.hint}
       </p>
       <p className="mt-1 text-[9.5px] leading-relaxed text-ink/25">
